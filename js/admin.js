@@ -1,525 +1,960 @@
-/* Hapcent Studios: authenticated content management */
+/* Hapcent Studios — Admin Panel Client Logic
+   Session token is kept strictly in memory (never localStorage/sessionStorage). */
 (function () {
   "use strict";
-  var app = document.getElementById("adminApp");
-  if (!app) return;
 
-  var loginPanel = document.getElementById("adminLoginPanel");
-  var workspace = document.getElementById("adminWorkspace");
-  var loginForm = document.getElementById("adminLoginForm");
-  var editor = document.getElementById("adminEditor");
-  var itemsNode = document.getElementById("adminItems");
-  var editorStatus = document.getElementById("adminEditorStatus");
-  var type = new URLSearchParams(location.search).get("section") === "insights" ? "insights" : "projects";
-  var items = [];
-  var selected = null;
-  var categories = {
-    projects: [["marketing", "Digital Marketing"], ["brand", "Brand & Design"], ["motion", "Motion & Video"], ["photo", "Photography"], ["web", "Web & Technology"]],
-    insights: [["Marketing", "Marketing"], ["Brand & Design", "Brand & Design"], ["Web & Technology", "Web & Technology"], ["Business Growth", "Business Growth"]]
-  };
-  var fields = {
-    projects: [
-      ["title", "Project title", "text", true],
-      ["category", "Category", "select", true],
-      ["tags", "Tags (comma-separated)", "text", false],
-      ["year", "Year", "text", false],
-      ["summary", "Summary", "textarea", false],
-      ["image", "Project image (upload below, or paste an image link)", "text", false],
-      ["url", "Project link (optional)", "text", false]
-    ],
-    insights: [
-      ["title", "Article title", "text", true],
-      ["slug", "URL slug", "text", true],
-      ["category", "Category", "select", true],
-      ["date", "Publication date", "date", true],
-      ["read_time", "Reading time", "text", false],
-      ["excerpt", "Short summary", "textarea", false],
-      ["image", "Article image (upload below, or paste an image link)", "text", false],
-      ["content", "Article text (separate paragraphs with blank lines)", "textarea", true]
-    ]
+  var $ = function (s, c) { return (c || document).querySelector(s); };
+  var $$ = function (s, c) { return Array.prototype.slice.call((c || document).querySelectorAll(s)); };
+
+  var WORK_LABELS = {
+    marketing: "Digital Marketing",
+    brand: "Brand & Design",
+    motion: "Motion & Video",
+    photo: "Photography",
+    web: "Web & Technology"
   };
 
-  function request(url, options) {
-    return fetch(url, Object.assign({ credentials: "same-origin", headers: { "Content-Type": "application/json" } }, options || {}))
-      .catch(function () {
-        throw new Error(location.protocol === "file:"
-          ? "This page was opened as a file on your computer, so it cannot sign in. Open it from your website address instead (for example https://yourdomain.com/admin)."
-          : "Cannot connect right now. Check your connection and try again.");
-      })
-      .then(function (response) {
-        return response.json().catch(function () { return {}; }).then(function (body) {
-          if (!response.ok) {
-            var missing = response.status === 404 || response.status === 405 || response.status === 501;
-            var failure = new Error(body.error || (missing
-              ? "Sign-in is not available right now. Please try again later."
-              : "The request could not be completed."));
-            failure.status = response.status;
-            throw failure;
+  var VIEW_META = {
+    overview: ["Overview", "Manage your website projects, articles, and contact messages."],
+    projects: ["Projects", "Add, edit, and remove portfolio case studies."],
+    insights: ["Articles", "Write and manage articles shown on the Insights page."],
+    enquiries: ["Enquiries", "Messages and project briefs sent from the Contact page."],
+    settings: ["Site Settings", "Update studio contact details, WhatsApp, and social links."],
+    security: ["Password & Access", "Change your admin username or password."]
+  };
+
+  // In-memory auth session token (never persisted to browser storage)
+  var authToken = null;
+  var savedRange = null;
+  var state = {
+    admin: { username: "Hapcentstudios", updatedAt: "", envManaged: false },
+    projects: [],
+    insights: [],
+    enquiries: [],
+    config: { email: "", whatsapp: "", social: {} },
+    enqFilter: "all",
+    confirmAction: null
+  };
+
+  function el(tag, attrs, kids) {
+    var node = document.createElement(tag);
+    Object.keys(attrs || {}).forEach(function (k) {
+      if (k === "text") node.textContent = attrs[k];
+      else if (k === "class") node.className = attrs[k];
+      else if (k === "on") {
+        Object.keys(attrs[k]).forEach(function (ev) { node.addEventListener(ev, attrs[k][ev]); });
+      } else if (attrs[k] !== null && attrs[k] !== undefined && attrs[k] !== false) {
+        node.setAttribute(k, attrs[k] === true ? "" : attrs[k]);
+      }
+    });
+    (kids || []).forEach(function (child) {
+      if (child === null || child === undefined || child === false) return;
+      node.appendChild(typeof child === "string" ? document.createTextNode(child) : child);
+    });
+    return node;
+  }
+
+  function safeImageUrl(url) {
+    var s = String(url || "").trim();
+    if (!s) return "";
+    if (/^\/?assets\/[a-zA-Z0-9._/-]+$/.test(s) && s.indexOf("..") === -1) return s;
+    if (/^https?:\/\//i.test(s)) return s;
+    return "";
+  }
+
+  function safeLinkUrl(url) {
+    var s = String(url || "").trim();
+    if (!s) return "";
+    if (/^https?:\/\//i.test(s)) return s;
+    return "";
+  }
+
+  function toast(msg, type) {
+    var wrap = $("#toastWrap");
+    var t = el("div", { class: "toast" + (type ? " is-" + type : ""), text: msg });
+    wrap.appendChild(t);
+    setTimeout(function () { t.remove(); }, 3600);
+  }
+
+  function fmtDate(d) {
+    if (!d) return "";
+    try {
+      var parsed = /^\d{4}-\d{2}-\d{2}$/.test(d) ? new Date(d + "T12:00:00Z") : new Date(d);
+      return parsed.toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" });
+    } catch {
+      return d;
+    }
+  }
+
+  function todayIso() {
+    return new Date().toISOString().slice(0, 10);
+  }
+
+  function safeEditorHref(url) {
+    var s = String(url || "").trim();
+    if (!s) return "";
+    if (/^(https?:\/\/|mailto:)/i.test(s)) return s;
+    return "";
+  }
+
+  // Safely clone HTML string into allowed DOM nodes (prevents untrusted HTML injection)
+  var ALLOWED_RICH_TAGS = {
+    P: 1, H2: 1, H3: 1, UL: 1, OL: 1, LI: 1, STRONG: 1, B: 1, EM: 1, I: 1, BR: 1, BLOCKQUOTE: 1, A: 1
+  };
+  function sanitizeNodeInto(srcNode, destParent) {
+    var nodes = srcNode.childNodes;
+    for (var i = 0; i < nodes.length; i += 1) {
+      var n = nodes[i];
+      if (n.nodeType === 3) {
+        destParent.appendChild(document.createTextNode(n.nodeValue));
+      } else if (n.nodeType === 1) {
+        var tag = n.tagName.toUpperCase();
+        if (tag === "SCRIPT" || tag === "STYLE" || tag === "IFRAME" || tag === "OBJECT") continue;
+        if (tag === "DIV") {
+          var p = document.createElement("p");
+          sanitizeNodeInto(n, p);
+          destParent.appendChild(p);
+        } else if (ALLOWED_RICH_TAGS[tag]) {
+          var outTag = tag === "B" ? "strong" : (tag === "I" ? "em" : tag.toLowerCase());
+          var clean = document.createElement(outTag);
+          if (tag === "A") {
+            var href = safeEditorHref(n.getAttribute("href"));
+            if (href) {
+              clean.setAttribute("href", href);
+              if (/^https?:/i.test(href)) {
+                clean.setAttribute("target", "_blank");
+                clean.setAttribute("rel", "noopener noreferrer");
+              }
+            } else {
+              sanitizeNodeInto(n, destParent);
+              continue;
+            }
           }
-          return body;
-        });
-      });
-  }
-
-  function busy(button, on) {
-    button.classList.toggle("is-loading", on);
-    button.setAttribute("aria-busy", on ? "true" : "false");
-    button.disabled = on;
-  }
-  function clearNode(node) { while (node.firstChild) node.removeChild(node.firstChild); }
-  function status(node, message, error) {
-    node.textContent = message || "";
-    node.classList.toggle("is-error", !!error);
-    node.classList.toggle("is-success", !!message && !error);
-  }
-
-  function showWorkspace(isSignedIn) {
-    loginPanel.hidden = isSignedIn;
-    workspace.hidden = !isSignedIn;
-    if (!isSignedIn) {
-      document.getElementById("adminUsername").focus();
-      return;
-    }
-    updateTypeButtons();
-    loadItems();
-  }
-
-  function updateTypeButtons() {
-    document.querySelectorAll("[data-admin-type]").forEach(function (button) {
-      var active = button.getAttribute("data-admin-type") === type;
-      button.classList.toggle("is-active", active);
-      button.setAttribute("aria-pressed", active ? "true" : "false");
-    });
-    document.getElementById("adminEditorTitle").textContent = selected
-      ? "Edit " + (type === "projects" ? "work project" : "insight")
-      : "Add " + (type === "projects" ? "work project" : "insight");
-    document.getElementById("adminItemsTitle").textContent = type === "projects" ? "Work projects" : "Insights";
-  }
-
-  function handleFailure(error) {
-    if (error.status === 401) {
-      showWorkspace(false);
-      status(document.getElementById("adminLoginStatus"), "Your session has ended. Please sign in again.", true);
-      return;
-    }
-    status(editorStatus, error.message, true);
-  }
-
-  function loadItems(message) {
-    status(editorStatus, "Loading content...");
-    request("/api/admin/content?type=" + encodeURIComponent(type))
-      .then(function (result) {
-        items = result.items || [];
-        status(editorStatus, message || "");
-        renderItems();
-        renderEditor(selected);
-      })
-      .catch(handleFailure);
-  }
-
-  function publicLink(item) {
-    if (!item.is_published) return "";
-    return type === "projects" ? "work.html" : "article.html?slug=" + encodeURIComponent(item.slug);
-  }
-
-  function payloadFrom(item, published) {
-    var payload = {};
-    fields[type].forEach(function (definition) {
-      var value = item[definition[0]];
-      payload[definition[0]] = value === undefined || value === null ? (definition[0] === "tags" ? [] : "") : value;
-    });
-    payload.is_published = published;
-    return payload;
-  }
-
-  function setPublished(item, published) {
-    status(editorStatus, published ? "Publishing..." : "Unpublishing...");
-    request("/api/admin/content?type=" + encodeURIComponent(type) + "&id=" + encodeURIComponent(item.id), {
-      method: "PATCH", body: JSON.stringify(payloadFrom(item, published))
-    }).then(function () {
-      if (selected && selected.id === item.id) selected = null;
-      loadItems(published ? "Published on the website." : "Moved back to drafts.");
-    }).catch(handleFailure);
-  }
-
-  function removeItem(item) {
-    if (!window.confirm("Delete this content permanently?")) return;
-    request("/api/admin/content?type=" + encodeURIComponent(type) + "&id=" + encodeURIComponent(item.id), { method: "DELETE" })
-      .then(function () {
-        if (selected && selected.id === item.id) selected = null;
-        updateTypeButtons();
-        loadItems("Content deleted.");
-      })
-      .catch(handleFailure);
-  }
-
-  function editItem(item) {
-    selected = item;
-    updateTypeButtons();
-    renderEditor(selected);
-    var heading = document.getElementById("adminEditorTitle");
-    heading.scrollIntoView({ block: "start" });
-    heading.focus({ preventScroll: true });
-  }
-
-  function renderItems() {
-    clearNode(itemsNode);
-    if (!items.length) {
-      var empty = document.createElement("p");
-      empty.className = "admin-intro";
-      empty.textContent = "No " + (type === "projects" ? "work projects" : "insights") + " yet.";
-      itemsNode.appendChild(empty);
-      return;
-    }
-    items.forEach(function (item) {
-      var row = document.createElement("div");
-      row.className = "admin-item";
-      row.style.setProperty("--i", String(Math.min(items.indexOf(item), 8)));
-      var info = document.createElement("div");
-      var title = document.createElement("strong");
-      title.textContent = item.title;
-      var publication = document.createElement("span");
-      publication.className = "admin-item-state";
-      publication.textContent = item.is_published ? "Published" : "Draft";
-      info.append(title, publication);
-      var actions = document.createElement("div");
-      actions.className = "admin-item-actions";
-      function action(label, handler, extra) {
-        var button = document.createElement("button");
-        button.type = "button";
-        button.className = "btn btn-ghost-dark btn-sm" + (extra ? " " + extra : "");
-        button.textContent = label;
-        button.addEventListener("click", handler);
-        actions.appendChild(button);
+          if (tag !== "BR") sanitizeNodeInto(n, clean);
+          destParent.appendChild(clean);
+        } else {
+          sanitizeNodeInto(n, destParent);
+        }
       }
-      action("Edit", function () { editItem(item); });
-      action(item.is_published ? "Unpublish" : "Publish", function () { setPublished(item, !item.is_published); });
-      var link = publicLink(item);
-      if (link) {
-        var view = document.createElement("a");
-        view.className = "btn btn-ghost-dark btn-sm";
-        view.href = link;
-        view.target = "_blank";
-        view.rel = "noopener";
-        view.textContent = "View";
-        actions.appendChild(view);
-      }
-      action("Delete", function () { removeItem(item); }, "admin-delete");
-      row.append(info, actions);
-      itemsNode.appendChild(row);
+    }
+  }
+
+  function setEditorContent(editor, html) {
+    var parser = new DOMParser();
+    var doc = parser.parseFromString(String(html || ""), "text/html");
+    var frag = document.createDocumentFragment();
+    sanitizeNodeInto(doc.body, frag);
+    editor.replaceChildren(frag);
+  }
+
+  function serializeEditorContent(editor) {
+    var wrap = document.createElement("div");
+    sanitizeNodeInto(editor, wrap);
+    return wrap.innerHTML.trim();
+  }
+
+  function projectDateLabel(p) {
+    if (p.date) return fmtDate(p.date);
+    return p.year || "";
+  }
+
+  function api(url, opts) {
+    var options = Object.assign({ headers: {} }, opts || {});
+    options.headers = Object.assign({}, options.headers);
+    if (authToken) {
+      options.headers.Authorization = "Bearer " + authToken;
+    }
+    if (options.json !== undefined) {
+      options.headers["Content-Type"] = "application/json";
+      options.body = JSON.stringify(options.json);
+      delete options.json;
+    }
+    return fetch(url, options).then(function (res) {
+      return res.json().catch(function () { return {}; }).then(function (data) {
+        if (res.status === 401 && authToken && url !== "/api/admin/login") {
+          authToken = null;
+          showAuthScreen(true);
+          toast("Your session expired. Please sign in again.", "error");
+        }
+        if (!res.ok) {
+          throw new Error(data.error || "Request failed (" + res.status + ")");
+        }
+        return data;
+      });
     });
   }
 
-  function makeField(definition, value) {
-    var name = definition[0];
-    var label = document.createElement("label");
-    label.className = "field";
-    var caption = document.createElement("span");
-    caption.textContent = definition[1];
-    var input;
-    if (definition[2] === "select") {
-      input = document.createElement("select");
-      input.className = "input";
-      categories[type].forEach(function (option) {
-        var choice = document.createElement("option");
-        choice.value = option[0];
-        choice.textContent = option[1];
-        input.appendChild(choice);
-      });
+  function showAuthScreen(initialized, defaultUsername) {
+    $("#adminShell").hidden = true;
+    $("#authScreen").hidden = false;
+    $("#authLoading").hidden = true;
+    $("#setupForm").hidden = !!initialized;
+    $("#loginForm").hidden = !initialized;
+    $("#setupError").hidden = true;
+    $("#loginError").hidden = true;
+    if (!initialized && defaultUsername) {
+      $("#setupUsername").value = defaultUsername;
+    }
+    if (initialized && defaultUsername && !$("#loginUsername").value) {
+      $("#loginUsername").value = defaultUsername;
+    }
+  }
+
+  function enterAdmin() {
+    $("#authScreen").hidden = true;
+    $("#adminShell").hidden = false;
+    return loadOverview();
+  }
+
+  function loadOverview() {
+    return api("/api/admin/overview").then(function (data) {
+      state.admin = data.admin || state.admin;
+      state.projects = data.projects || [];
+      state.insights = data.insights || [];
+      state.enquiries = data.enquiries || [];
+      state.config = data.config || state.config;
+      renderAll();
+    });
+  }
+
+  function setView(name) {
+    var meta = VIEW_META[name] || VIEW_META.overview;
+    $("#viewTitle").textContent = meta[0];
+    $("#viewSubtitle").textContent = meta[1];
+    $$(".view").forEach(function (v) { v.hidden = v.id !== "view-" + name; });
+    $$("#sidebarNav .nav-btn").forEach(function (b) {
+      b.classList.toggle("is-active", b.getAttribute("data-view") === name);
+    });
+    closeSidebar();
+  }
+
+  function closeSidebar() {
+    $("#sidebar").classList.remove("is-open");
+    $("#sidebarBackdrop").classList.remove("is-open");
+  }
+
+  function openModal(id) {
+    var m = $("#" + id);
+    if (m) m.hidden = false;
+  }
+
+  function closeModal(id) {
+    var m = $("#" + id);
+    if (m) m.hidden = true;
+  }
+
+  function askConfirm(title, message, okLabel, onConfirm) {
+    $("#confirmTitle").textContent = title;
+    $("#confirmMessage").textContent = message;
+    $("#confirmOkBtn").textContent = okLabel || "Delete";
+    state.confirmAction = onConfirm;
+    openModal("confirmModal");
+  }
+
+  // Rendering
+  function renderAll() {
+    var uname = state.admin.username || "Hapcentstudios";
+    $("#sidebarUsername").textContent = uname;
+    $("#userAvatar").textContent = uname.charAt(0).toUpperCase();
+    $("#secNewUsername").placeholder = uname;
+
+    var newEnqCount = state.enquiries.filter(function (e) { return e.status === "new"; }).length;
+    $("#navCountProjects").textContent = String(state.projects.length);
+    $("#navCountInsights").textContent = String(state.insights.length);
+    var enqBadge = $("#navCountEnquiries");
+    enqBadge.textContent = String(newEnqCount);
+    enqBadge.hidden = newEnqCount === 0;
+
+    $("#statProjects").textContent = String(state.projects.length);
+    $("#statInsights").textContent = String(state.insights.length);
+    $("#statEnquiries").textContent = String(newEnqCount);
+
+    renderOverview();
+    renderProjects();
+    renderArticles();
+    renderEnquiries();
+    populateSettings();
+    renderSecurityMeta();
+  }
+
+  function renderOverview() {
+    var projBox = $("#overviewProjects");
+    projBox.innerHTML = "";
+    if (!state.projects.length) {
+      projBox.appendChild(el("p", { class: "row-sub", text: "No projects uploaded yet." }));
     } else {
-      input = document.createElement(definition[2] === "textarea" ? "textarea" : "input");
-      input.className = "input";
-      if (definition[2] !== "textarea") input.type = definition[2];
-      if (name === "content") input.rows = 12;
-      if (name === "summary" || name === "excerpt") input.rows = 4;
+      state.projects.slice(0, 5).forEach(function (p) {
+        var dl = projectDateLabel(p);
+        projBox.appendChild(el("div", { class: "compact-row" }, [
+          el("div", {}, [
+            el("strong", { text: p.title }),
+            el("span", { text: (WORK_LABELS[p.category] || p.category) + (dl ? " · " + dl : "") })
+          ]),
+          el("button", { type: "button", class: "text-btn", text: "Edit", on: { click: function () { openProjectEditor(p); } } })
+        ]));
+      });
     }
-    input.name = name;
-    input.required = definition[3];
-    if (value !== undefined && value !== null) input.value = value;
-    label.append(caption, input);
-    return input;
+
+    var enqBox = $("#overviewEnquiries");
+    enqBox.innerHTML = "";
+    if (!state.enquiries.length) {
+      enqBox.appendChild(el("p", { class: "row-sub", text: "No enquiries received yet." }));
+    } else {
+      state.enquiries.slice(0, 5).forEach(function (e) {
+        enqBox.appendChild(el("div", { class: "compact-row" }, [
+          el("div", {}, [
+            el("strong", { text: e.name + " · " + e.formType }),
+            el("span", { text: e.email + " · " + fmtDate(e.createdAt) })
+          ]),
+          el("span", { class: "status-label " + (e.status === "new" ? "" : e.status), text: e.status })
+        ]));
+      });
+    }
   }
 
-  function normaliseLink(value) {
-    var link = String(value || "").trim();
-    if (!link || /^[a-z][a-z0-9+.-]*:/i.test(link) || link.charAt(0) === "/" || link.charAt(0) === "#") return link;
-    if (/^www\./i.test(link) || (/^[a-z0-9-]+(\.[a-z0-9-]+)+(\/|$)/i.test(link) && !/\.(html?|php)(\?|#|$)/i.test(link))) return "https://" + link;
-    return link;
-  }
+  function renderProjects() {
+    var wrap = $("#projectList");
+    wrap.innerHTML = "";
+    if (!state.projects.length) {
+      wrap.className = "";
+      wrap.appendChild(el("div", { class: "empty-state" }, [
+        el("h3", { text: "No projects yet" }),
+        el("p", { text: "Add your first completed project with an image, summary, and category to display it on the Work page." }),
+        el("button", { type: "button", class: "btn btn-primary btn-sm", text: "Add Project", on: { click: function () { openProjectEditor(null); } } })
+      ]));
+      return;
+    }
 
-  /* Shrinks a chosen photo in the browser (max 1600 px) so uploads are quick and pages stay fast. */
-  function prepareImage(file) {
-    return new Promise(function (resolve, reject) {
-      if (!/^image\/(jpeg|png|webp|gif)$/i.test(file.type)) return reject(new Error("Choose a JPG, PNG, WebP or GIF image."));
-      if (file.size > 25 * 1024 * 1024) return reject(new Error("That image is too large. Choose one under 25 MB."));
-      var reader = new FileReader();
-      reader.onerror = function () { reject(new Error("That file could not be read.")); };
-      reader.onload = function () {
-        var img = new Image();
-        img.onload = function () {
-          var scale = Math.min(1, 1600 / Math.max(img.naturalWidth, img.naturalHeight));
-          var canvas = document.createElement("canvas");
-          canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
-          canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
-          var context = canvas.getContext("2d");
-          context.fillStyle = "#fff";
-          context.fillRect(0, 0, canvas.width, canvas.height);
-          context.drawImage(img, 0, 0, canvas.width, canvas.height);
-          var quality = 0.85, data = canvas.toDataURL("image/jpeg", quality);
-          while (data.length > 1600000 && quality > 0.4) { quality -= 0.15; data = canvas.toDataURL("image/jpeg", quality); }
-          resolve(data);
-        };
-        img.onerror = function () { reject(new Error("That file could not be read as an image.")); };
-        img.src = reader.result;
-      };
-      reader.readAsDataURL(file);
+    wrap.className = "cards-grid";
+    state.projects.forEach(function (p) {
+      var imgUrl = safeImageUrl(p.image);
+      var thumb = el("div", { class: "proj-thumb" }, imgUrl
+        ? [el("img", { src: imgUrl, alt: p.title, loading: "lazy" })]
+        : [el("span", { text: "No image" })]);
+
+      var dl = projectDateLabel(p);
+      wrap.appendChild(el("article", { class: "proj-card" }, [
+        thumb,
+        el("div", { class: "proj-card-body" }, [
+          el("span", { class: "meta-line", text: (WORK_LABELS[p.category] || p.category) + (dl ? " · " + dl : "") }),
+          el("h3", { text: p.title }),
+          el("p", { text: p.summary || "No summary added." }),
+          el("div", { class: "card-actions" }, [
+            el("button", { type: "button", class: "btn btn-secondary btn-xs", text: "Edit", on: { click: function () { openProjectEditor(p); } } }),
+            safeLinkUrl(p.url)
+              ? el("a", { href: safeLinkUrl(p.url), target: "_blank", rel: "noopener noreferrer", class: "btn btn-secondary btn-xs", text: "Visit" })
+              : null,
+            el("button", { type: "button", class: "btn btn-secondary btn-xs", style: "margin-left:auto;color:#b3261e", text: "Delete", on: {
+              click: function () {
+                askConfirm("Delete project?", "Remove \"" + p.title + "\" from your portfolio?", "Delete", function () {
+                  api("/api/admin/projects/" + encodeURIComponent(p.id), { method: "DELETE" })
+                    .then(function () { toast("Project deleted.", "success"); return loadOverview(); })
+                    .catch(function (err) { toast(err.message, "error"); });
+                });
+              }
+            } })
+          ])
+        ])
+      ]));
     });
   }
 
-  function makeUploader(input) {
-    var box = document.createElement("div");
-    box.className = "admin-upload";
-    var preview = document.createElement("img");
-    preview.className = "admin-upload-preview";
-    preview.alt = "";
-    var controls = document.createElement("div");
-    controls.className = "admin-upload-controls";
-    var file = document.createElement("input");
-    file.type = "file";
-    file.accept = "image/jpeg,image/png,image/webp,image/gif";
-    file.hidden = true;
-    var choose = document.createElement("button");
-    choose.type = "button";
-    choose.className = "btn btn-ghost-dark btn-sm";
-    var clear = document.createElement("button");
-    clear.type = "button";
-    clear.className = "btn btn-ghost-dark btn-sm";
-    clear.textContent = "Remove image";
-    var note = document.createElement("span");
-    note.className = "admin-upload-note";
-    note.setAttribute("role", "status");
-    controls.append(choose, clear, file, note);
-    box.append(preview, controls);
-
-    function refresh() {
-      var value = input.value.trim();
-      preview.hidden = !value;
-      clear.hidden = !value;
-      choose.textContent = value ? "Replace image" : "Upload image";
-      if (value) preview.src = value;
+  function renderArticles() {
+    var wrap = $("#articleList");
+    wrap.innerHTML = "";
+    if (!state.insights.length) {
+      wrap.className = "";
+      wrap.appendChild(el("div", { class: "empty-state" }, [
+        el("h3", { text: "No articles published yet" }),
+        el("p", { text: "Share practical articles on marketing, design, web, and growth to populate your Insights page." }),
+        el("button", { type: "button", class: "btn btn-primary btn-sm", text: "Write Article", on: { click: function () { openArticleEditor(null); } } })
+      ]));
+      return;
     }
-    choose.addEventListener("click", function () { file.click(); });
-    clear.addEventListener("click", function () { input.value = ""; note.textContent = ""; refresh(); });
-    input.addEventListener("input", refresh);
-    file.addEventListener("change", function () {
-      var chosen = file.files && file.files[0];
-      if (!chosen) return;
-      note.textContent = "Uploading...";
-      note.classList.remove("is-error");
-      choose.classList.add("is-loading");
-      choose.disabled = true;
-      prepareImage(chosen).then(function (data) {
-        return request("/api/admin/upload", { method: "POST", body: JSON.stringify({ data: data, name: chosen.name }) });
-      }).then(function (result) {
-        input.value = result.url;
-        note.textContent = "Image uploaded.";
-        refresh();
-      }).catch(function (error) {
-        note.textContent = error.message;
-        note.classList.add("is-error");
-        if (error.status === 401) handleFailure(error);
-      }).then(function () { choose.classList.remove("is-loading"); choose.disabled = false; file.value = ""; });
+
+    wrap.className = "table-wrap";
+    var tbody = el("tbody", {});
+    state.insights.forEach(function (a) {
+      tbody.appendChild(el("tr", {}, [
+        el("td", {}, [
+          el("span", { class: "row-title", text: a.title }),
+          el("span", { class: "row-sub", text: "/article.html?slug=" + a.slug })
+        ]),
+        el("td", { text: a.category }),
+        el("td", { text: fmtDate(a.date) }),
+        el("td", {}, [
+          el("div", { class: "row-actions" }, [
+            el("a", { href: "article.html?slug=" + encodeURIComponent(a.slug), target: "_blank", rel: "noopener noreferrer", class: "btn btn-secondary btn-xs", text: "View" }),
+            el("button", { type: "button", class: "btn btn-secondary btn-xs", text: "Edit", on: { click: function () { openArticleEditor(a); } } }),
+            el("button", { type: "button", class: "btn btn-secondary btn-xs", style: "color:#b3261e", text: "Delete", on: {
+              click: function () {
+                askConfirm("Delete article?", "Remove \"" + a.title + "\" from Insights?", "Delete", function () {
+                  api("/api/admin/insights/" + encodeURIComponent(a.id), { method: "DELETE" })
+                    .then(function () { toast("Article deleted.", "success"); return loadOverview(); })
+                    .catch(function (err) { toast(err.message, "error"); });
+                });
+              }
+            } })
+          ])
+        ])
+      ]));
     });
-    refresh();
-    return box;
+
+    wrap.appendChild(el("table", {}, [
+      el("thead", {}, [el("tr", {}, [
+        el("th", { text: "Title" }),
+        el("th", { text: "Category" }),
+        el("th", { text: "Date" }),
+        el("th", { text: "" })
+      ])]),
+      tbody
+    ]));
   }
 
-  function makeSlug(value) {
-    return value.toLowerCase().normalize("NFKD").replace(/[\u0300-\u036f]/g, "")
-      .replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+  function renderEnquiries() {
+    var wrap = $("#enquiryList");
+    wrap.innerHTML = "";
+    var list = state.enquiries.filter(function (e) {
+      return state.enqFilter === "all" || e.status === state.enqFilter;
+    });
+    if (!list.length) {
+      wrap.appendChild(el("div", { class: "empty-state" }, [
+        el("h3", { text: "No enquiries in this view" }),
+        el("p", { text: "Project briefs and quick messages submitted through contact.html will appear here." })
+      ]));
+      return;
+    }
+
+    list.forEach(function (e) {
+      var details = [];
+      if (e.services) details.push(["Services", e.services]);
+      if (e.budget) details.push(["Budget", e.budget]);
+      if (e.timeline) details.push(["Timeline", e.timeline]);
+      if (e.phone) details.push(["Phone / WhatsApp", e.phone]);
+      if (e.company) details.push(["Company", e.company]);
+      if (e.country) details.push(["Country", e.country]);
+      if (e.reference) details.push(["Reference Link", e.reference]);
+
+      wrap.appendChild(el("article", { class: "enq-card" + (e.status === "new" ? " is-new" : "") }, [
+        el("div", { class: "enq-head" }, [
+          el("div", {}, [
+            el("h3", { text: e.name + " (" + e.formType + ")" }),
+            el("p", { class: "enq-meta", text: e.email + " · " + fmtDate(e.createdAt) })
+          ]),
+          el("span", { class: "status-label " + (e.status === "new" ? "" : e.status), text: e.status })
+        ]),
+        details.length ? el("div", { class: "enq-details" }, details.map(function (d) {
+          return el("div", {}, [el("strong", { text: d[0] }), el("span", { text: d[1] })]);
+        })) : null,
+        el("p", { class: "enq-body", text: e.message }),
+        e.requirements ? el("p", { class: "enq-meta", text: "Requirements: " + e.requirements }) : null,
+        el("div", { class: "enq-actions" }, [
+          /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e.email || "")
+            ? el("a", { href: "mailto:" + e.email + "?subject=" + encodeURIComponent("Re: Your Hapcent Studios enquiry"), class: "btn btn-primary btn-xs", text: "Reply via Email" })
+            : null,
+          e.status !== "read" ? el("button", { type: "button", class: "btn btn-secondary btn-xs", text: "Mark Read", on: { click: function () { updateEnquiryStatus(e.id, "read"); } } }) : null,
+          e.status !== "archived" ? el("button", { type: "button", class: "btn btn-secondary btn-xs", text: "Archive", on: { click: function () { updateEnquiryStatus(e.id, "archived"); } } }) : null,
+          el("button", { type: "button", class: "btn btn-secondary btn-xs", style: "margin-left:auto;color:#b3261e", text: "Delete", on: {
+            click: function () {
+              askConfirm("Delete enquiry?", "Permanently delete this message from " + e.name + "?", "Delete", function () {
+                api("/api/admin/enquiries/" + encodeURIComponent(e.id), { method: "DELETE" })
+                  .then(function () { toast("Enquiry deleted.", "success"); return loadOverview(); })
+                  .catch(function (err) { toast(err.message, "error"); });
+              });
+            }
+          } })
+        ])
+      ]));
+    });
   }
 
-  function renderEditor(item) {
-    clearNode(editor);
-    var form = document.createElement("form");
-    form.id = "adminContentForm";
-    fields[type].forEach(function (definition) {
-      var value = item && item[definition[0]];
-      if (type === "projects" && definition[0] === "tags") value = (value || []).join(", ");
-      if (type === "insights" && definition[0] === "date" && !value) value = new Date().toISOString().slice(0, 10);
-      if (definition[0] === "category" && !value) value = categories[type][0][0];
-      var input = makeField(definition, value);
-      if (type === "insights" && definition[0] === "slug") {
-        if (item && item.slug) input.dataset.edited = "true";
-        input.addEventListener("input", function () { input.dataset.edited = "true"; });
-      }
-      if (type === "insights" && definition[0] === "title") {
-        input.addEventListener("input", function () {
-          var slug = form.elements.slug;
-          if (!slug.dataset.edited) slug.value = makeSlug(input.value);
-        });
-      }
-      form.appendChild(input.parentNode);
-      if (definition[0] === "image") form.appendChild(makeUploader(input));
-    });
-    var publishLabel = document.createElement("label");
-    publishLabel.className = "admin-publish";
-    var published = document.createElement("input");
-    published.type = "checkbox";
-    published.name = "is_published";
-    published.checked = item ? !!item.is_published : true;
-    var publishText = document.createElement("span");
-    publishText.textContent = "Publish on the website";
-    publishLabel.append(published, publishText);
-    form.appendChild(publishLabel);
-    var actions = document.createElement("div");
-    actions.className = "admin-form-actions";
-    var save = document.createElement("button");
-    save.className = "btn btn-primary";
-    save.type = "submit";
-    save.textContent = item ? "Save changes" : "Add content";
-    actions.appendChild(save);
-    if (item) {
-      var cancel = document.createElement("button");
-      cancel.className = "btn btn-ghost-dark";
-      cancel.type = "button";
-      cancel.textContent = "Cancel";
-      cancel.addEventListener("click", function () { selected = null; updateTypeButtons(); renderEditor(null); });
-      var remove = document.createElement("button");
-      remove.className = "btn btn-ghost-dark admin-delete";
-      remove.type = "button";
-      remove.textContent = "Delete";
-      remove.addEventListener("click", function () { removeItem(item); });
-      actions.append(cancel, remove);
+  function updateEnquiryStatus(id, status) {
+    api("/api/admin/enquiries/" + encodeURIComponent(id), { method: "PATCH", json: { status: status } })
+      .then(function () { toast("Enquiry updated.", "success"); return loadOverview(); })
+      .catch(function (err) { toast(err.message, "error"); });
+  }
+
+  function populateSettings() {
+    var c = state.config || {};
+    var s = c.social || {};
+    $("#cfgEmail").value = c.email || "";
+    $("#cfgWhatsapp").value = c.whatsapp || "";
+    $("#cfgInstagram").value = s.instagram || "";
+    $("#cfgLinkedin").value = s.linkedin || "";
+    $("#cfgX").value = s.x || "";
+    $("#cfgFacebook").value = s.facebook || "";
+    $("#cfgTiktok").value = s.tiktok || "";
+    $("#cfgYoutube").value = s.youtube || "";
+  }
+
+  function renderSecurityMeta() {
+    if (state.admin.updatedAt) {
+      $("#securityMeta").textContent = "Current username: " + state.admin.username + ". Last updated " + fmtDate(state.admin.updatedAt) + ". Changing your password signs out all other active sessions.";
     }
-    form.appendChild(actions);
-    form.addEventListener("submit", function (event) {
-      event.preventDefault();
-      var data = new FormData(form);
-      var payload = {};
-      fields[type].forEach(function (definition) { payload[definition[0]] = data.get(definition[0]) || ""; });
-      payload.is_published = published.checked;
-      if (type === "projects") payload.url = normaliseLink(payload.url);
-      if (type === "projects") payload.tags = String(payload.tags).split(",").map(function (tag) { return tag.trim(); }).filter(Boolean);
-      busy(save, true);
-      status(editorStatus, "Saving...");
-      request("/api/admin/content?type=" + encodeURIComponent(type) + (item ? "&id=" + encodeURIComponent(item.id) : ""), {
-        method: item ? "PATCH" : "POST", body: JSON.stringify(payload)
-      }).then(function () {
-        selected = null;
-        updateTypeButtons();
-        loadItems(published.checked ? "Saved and live on the website." : "Saved as a draft.");
-      }).catch(function (error) {
-        busy(save, false);
-        if (error.status === 401) handleFailure(error); else status(editorStatus, error.message, true);
+  }
+
+  // Project Editor
+  function updateProjPreview(url) {
+    var box = $("#projImagePreview");
+    var img = $("img", box);
+    var safe = safeImageUrl(url);
+    if (safe) {
+      img.src = safe;
+      box.hidden = false;
+    } else {
+      img.removeAttribute("src");
+      box.hidden = true;
+    }
+  }
+
+  function openProjectEditor(proj) {
+    $("#projectModalTitle").textContent = proj ? "Edit Project" : "Add Project";
+    $("#projId").value = proj ? proj.id : "";
+    $("#projTitle").value = proj ? proj.title : "";
+    $("#projCategory").value = proj ? proj.category : "web";
+    var fallbackDate = proj && proj.year && /^\d{4}$/.test(proj.year) ? proj.year + "-01-01" : todayIso();
+    $("#projDate").value = proj ? (proj.date || fallbackDate) : todayIso();
+    $("#projTags").value = proj && proj.tags ? proj.tags.join(", ") : "";
+    $("#projSummary").value = proj ? (proj.summary || "") : "";
+    $("#projUrl").value = proj ? (proj.url || "") : "";
+    $("#projImage").value = proj ? (proj.image || "") : "";
+    updateProjPreview($("#projImage").value);
+    openModal("projectModal");
+  }
+
+  // Article Editor (Visual Rich Text)
+  function hideLinkBar() {
+    $("#editorLinkBar").hidden = true;
+    $("#editorLinkUrl").value = "";
+    savedRange = null;
+  }
+
+  function openArticleEditor(art) {
+    $("#articleModalTitle").textContent = art ? "Edit Article" : "Write Article";
+    $("#artId").value = art ? art.id : "";
+    $("#artTitle").value = art ? art.title : "";
+    $("#artSlug").value = art ? art.slug : "";
+    $("#artCategory").value = art ? art.category : "Marketing";
+    $("#artDate").value = art ? (art.date || "") : todayIso();
+    $("#artExcerpt").value = art ? (art.excerpt || "") : "";
+    hideLinkBar();
+    var editor = $("#artEditor");
+    setEditorContent(editor, art ? art.content : "");
+    openModal("articleModal");
+  }
+
+  function uploadFile(file) {
+    if (!file) return Promise.reject(new Error("No file selected."));
+    if (file.size > 8 * 1024 * 1024) {
+      return Promise.reject(new Error(file.name + " exceeds 8 MB limit."));
+    }
+    return file.arrayBuffer().then(function (buf) {
+      return api("/api/admin/upload", {
+        method: "POST",
+        headers: {
+          "Content-Type": file.type || "application/octet-stream",
+          "X-Upload-Name": encodeURIComponent(file.name)
+        },
+        body: buf
       });
     });
-    editor.appendChild(form);
   }
 
-  loginForm.addEventListener("submit", function (event) {
-    event.preventDefault();
-    var button = loginForm.querySelector('button[type="submit"]');
-    busy(button, true);
-    status(document.getElementById("adminLoginStatus"), "Signing in...");
-    request("/api/auth/login", { method: "POST", body: JSON.stringify({
-      username: loginForm.elements.username.value,
-      password: loginForm.elements.password.value
-    }) }).then(function (result) {
-      loginForm.reset();
-      status(document.getElementById("adminLoginStatus"), "");
-      showWorkspace(true);
-    }).catch(function (error) {
-      status(document.getElementById("adminLoginStatus"), error.message, true);
-    }).then(function () { busy(button, false); });
-  });
+  function saveCurrentSelection() {
+    var sel = window.getSelection();
+    if (!sel || sel.rangeCount === 0) return null;
+    var editor = $("#artEditor");
+    var range = sel.getRangeAt(0);
+    if (!editor.contains(range.commonAncestorContainer)) return null;
+    return range.cloneRange();
+  }
 
-  document.getElementById("adminNew").addEventListener("click", function () {
-    selected = null;
-    status(editorStatus, "");
-    updateTypeButtons();
-    renderEditor(null);
-    var first = editor.querySelector("input, select, textarea");
-    if (first) first.focus();
-  });
+  function restoreSelection(range) {
+    if (!range) return;
+    var sel = window.getSelection();
+    if (!sel) return;
+    sel.removeAllRanges();
+    sel.addRange(range);
+  }
 
-  document.getElementById("adminLogout").addEventListener("click", function () {
-    request("/api/auth/logout", { method: "POST", body: "{}" })
-      .then(function () { showWorkspace(false); })
-      .catch(function (error) { status(editorStatus, error.message, true); });
-  });
+  function applyEditorFormat(fmt) {
+    var editor = $("#artEditor");
+    if (fmt === "link") {
+      savedRange = saveCurrentSelection();
+      var bar = $("#editorLinkBar");
+      bar.hidden = false;
+      $("#editorLinkUrl").value = "https://";
+      $("#editorLinkUrl").focus();
+      return;
+    }
+    hideLinkBar();
+    editor.focus();
+    if (fmt === "h2" || fmt === "h3" || fmt === "p") {
+      document.execCommand("formatBlock", false, fmt);
+    } else if (fmt === "bold") {
+      document.execCommand("bold", false, null);
+    } else if (fmt === "italic") {
+      document.execCommand("italic", false, null);
+    } else if (fmt === "ul") {
+      document.execCommand("insertUnorderedList", false, null);
+    } else if (fmt === "clear") {
+      document.execCommand("removeFormat", false, null);
+      document.execCommand("formatBlock", false, "p");
+    }
+  }
 
-  document.querySelectorAll("[data-admin-type]").forEach(function (button) {
-    button.addEventListener("click", function () {
-      type = button.getAttribute("data-admin-type");
-      selected = null;
-      updateTypeButtons();
-      loadItems();
+  // Event Binding
+  function init() {
+    // Password visibility toggles
+    $$("[data-toggle-pw]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        var input = $("#" + btn.getAttribute("data-toggle-pw"));
+        if (!input) return;
+        var show = input.type === "password";
+        input.type = show ? "text" : "password";
+        btn.textContent = show ? "Hide" : "Show";
+      });
     });
-  });
 
-  document.getElementById("adminPasswordForm").addEventListener("submit", function (event) {
-    event.preventDefault();
-    var form = event.currentTarget;
-    var submit = form.querySelector('button[type="submit"]');
-    busy(submit, true);
-    request("/api/auth/password", { method: "PATCH", body: JSON.stringify({ current: form.elements.current.value, password: form.elements.password.value }) })
-      .then(function () {
-        form.reset();
-        status(document.getElementById("adminPasswordStatus"), "Password changed.");
+    // Check auth initialization
+    api("/api/admin/auth-status")
+      .then(function (data) {
+        showAuthScreen(data.initialized, data.defaultUsername);
       })
-      .catch(function (error) { status(document.getElementById("adminPasswordStatus"), error.message, true); })
-      .then(function () { form.dispatchEvent(new Event("reset")); });
-  });
-
-  /* Show/hide buttons and the live password checklist */
-  document.querySelectorAll("[data-pw-toggle]").forEach(function (button) {
-    button.addEventListener("click", function () {
-      var field = document.getElementById(button.getAttribute("data-pw-toggle"));
-      var show = field.type === "password";
-      field.type = show ? "text" : "password";
-      button.textContent = show ? "Hide" : "Show";
-      button.setAttribute("aria-pressed", show ? "true" : "false");
-    });
-  });
-
-  function watchRules(formId, newId, confirmId) {
-    var form = document.getElementById(formId);
-    var list = form.querySelector("[data-pw-rules]");
-    var next = document.getElementById(newId);
-    var again = confirmId ? document.getElementById(confirmId) : null;
-    var submit = form.querySelector('button[type="submit"]');
-    function check() {
-      var value = next.value;
-      var lower = value.toLowerCase();
-      var kinds = (/[a-z]/.test(value) ? 1 : 0) + (/[A-Z]/.test(value) ? 1 : 0) + (/\d/.test(value) ? 1 : 0) + (/[^a-zA-Z\d]/.test(value) ? 1 : 0);
-      var results = {
-        length: value.length >= 12,
-        mix: kinds >= 2,
-        name: !!value && lower.indexOf("hapcent") < 0,
-        match: !!again && !!value && value === again.value
-      };
-      var all = true;
-      list.querySelectorAll("[data-rule]").forEach(function (item) {
-        var ok = results[item.getAttribute("data-rule")];
-        item.classList.toggle("is-ok", ok);
-        if (!ok) all = false;
+      .catch(function (err) {
+        $("#authLoading").textContent = "Unable to connect to the server: " + err.message;
       });
-      submit.disabled = !all;
-    }
-    next.addEventListener("input", check);
-    if (again) again.addEventListener("input", check);
-    form.addEventListener("reset", function () { setTimeout(check, 0); });
-    check();
-  }
-  watchRules("adminPasswordForm", "newAdminPassword");
 
-  /* The admin always opens on the sign-in page. Any earlier session is ended first,
-     so nobody lands in the admin panel without typing the password. */
-  function startAtSignIn() {
-    showWorkspace(false);
-    request("/api/auth/logout", { method: "POST", body: "{}" }).catch(function () {});
+    // First-run setup submit
+    $("#setupForm").addEventListener("submit", function (e) {
+      e.preventDefault();
+      var errEl = $("#setupError");
+      var btn = $("#setupSubmit");
+      errEl.hidden = true;
+      btn.disabled = true;
+
+      api("/api/admin/setup", {
+        method: "POST",
+        json: {
+          username: $("#setupUsername").value.trim(),
+          password: $("#setupPassword").value,
+          confirmPassword: $("#setupConfirm").value
+        }
+      }).then(function (data) {
+        authToken = data.token;
+        $("#setupPassword").value = "";
+        $("#setupConfirm").value = "";
+        toast("Admin account ready.", "success");
+        return enterAdmin();
+      }).catch(function (err) {
+        errEl.textContent = err.message;
+        errEl.hidden = false;
+      }).then(function () {
+        btn.disabled = false;
+      });
+    });
+
+    // Sign in submit
+    $("#loginForm").addEventListener("submit", function (e) {
+      e.preventDefault();
+      var errEl = $("#loginError");
+      var btn = $("#loginSubmit");
+      errEl.hidden = true;
+      btn.disabled = true;
+
+      api("/api/admin/login", {
+        method: "POST",
+        json: {
+          username: $("#loginUsername").value.trim(),
+          password: $("#loginPassword").value
+        }
+      }).then(function (data) {
+        authToken = data.token;
+        $("#loginPassword").value = "";
+        return enterAdmin();
+      }).catch(function (err) {
+        errEl.textContent = err.message;
+        errEl.hidden = false;
+      }).then(function () {
+        btn.disabled = false;
+      });
+    });
+
+    // Logout
+    $("#logoutBtn").addEventListener("click", function () {
+      api("/api/admin/logout", { method: "POST" }).catch(function () {}).then(function () {
+        authToken = null;
+        showAuthScreen(true, state.admin.username);
+        toast("Signed out.");
+      });
+    });
+
+    // Sidebar navigation & mobile drawer
+    $$("#sidebarNav .nav-btn").forEach(function (b) {
+      b.addEventListener("click", function () { setView(b.getAttribute("data-view")); });
+    });
+    $$("[data-goto]").forEach(function (b) {
+      b.addEventListener("click", function () { setView(b.getAttribute("data-goto")); });
+    });
+    $("#menuBtn").addEventListener("click", function () {
+      $("#sidebar").classList.add("is-open");
+      $("#sidebarBackdrop").classList.add("is-open");
+    });
+    $("#sidebarClose").addEventListener("click", closeSidebar);
+    $("#sidebarBackdrop").addEventListener("click", closeSidebar);
+
+    // Quick header actions
+    $("#quickNewProjectBtn").addEventListener("click", function () { setView("projects"); openProjectEditor(null); });
+    $("#newProjectBtn").addEventListener("click", function () { openProjectEditor(null); });
+    $("#newArticleBtn").addEventListener("click", function () { openArticleEditor(null); });
+
+    // Modal close buttons & backdrop click
+    $$("[data-close-modal]").forEach(function (btn) {
+      btn.addEventListener("click", function () { closeModal(btn.getAttribute("data-close-modal")); });
+    });
+    $$(".modal-backdrop").forEach(function (bg) {
+      bg.addEventListener("click", function (e) { if (e.target === bg) bg.hidden = true; });
+    });
+    document.addEventListener("keydown", function (e) {
+      if (e.key === "Escape") {
+        $$(".modal-backdrop").forEach(function (bg) { bg.hidden = true; });
+        closeSidebar();
+      }
+    });
+
+    $("#confirmOkBtn").addEventListener("click", function () {
+      var fn = state.confirmAction;
+      state.confirmAction = null;
+      closeModal("confirmModal");
+      if (typeof fn === "function") fn();
+    });
+
+    // Project form & image upload
+    $("#projImage").addEventListener("input", function (e) { updateProjPreview(e.target.value); });
+    $("#projUploadBtn").addEventListener("click", function () { $("#projImageFile").click(); });
+    $("#projImageFile").addEventListener("change", function (e) {
+      var file = e.target.files && e.target.files[0];
+      e.target.value = "";
+      if (!file) return;
+      $("#projUploadBtn").disabled = true;
+      $("#projUploadBtn").textContent = "Uploading…";
+      uploadFile(file).then(function (rec) {
+        $("#projImage").value = rec.url;
+        updateProjPreview(rec.url);
+        toast("Image uploaded.", "success");
+        return loadOverview();
+      }).catch(function (err) {
+        toast(err.message, "error");
+      }).then(function () {
+        $("#projUploadBtn").disabled = false;
+        $("#projUploadBtn").textContent = "Upload";
+      });
+    });
+
+    $("#projRemoveImgBtn").addEventListener("click", function () {
+      $("#projImage").value = "";
+      updateProjPreview("");
+    });
+
+    $("#projectForm").addEventListener("submit", function (e) {
+      e.preventDefault();
+      var id = $("#projId").value;
+      var dateVal = $("#projDate").value;
+      var payload = {
+        title: $("#projTitle").value.trim(),
+        category: $("#projCategory").value,
+        date: dateVal,
+        year: dateVal ? dateVal.slice(0, 4) : "",
+        tags: $("#projTags").value.trim(),
+        summary: $("#projSummary").value.trim(),
+        url: $("#projUrl").value.trim(),
+        image: $("#projImage").value.trim()
+      };
+      var btn = $("#projSaveBtn");
+      btn.disabled = true;
+      api(id ? "/api/admin/projects/" + encodeURIComponent(id) : "/api/admin/projects", {
+        method: id ? "PUT" : "POST",
+        json: payload
+      }).then(function () {
+        closeModal("projectModal");
+        toast(id ? "Project updated." : "Project published.", "success");
+        return loadOverview();
+      }).catch(function (err) {
+        toast(err.message, "error");
+      }).then(function () {
+        btn.disabled = false;
+      });
+    });
+
+    // Visual article editor toolbar, paste cleanup, inline link bar & submit
+    $$(".editor-bar button").forEach(function (btn) {
+      btn.addEventListener("mousedown", function (e) {
+        if (btn.getAttribute("data-fmt") !== "link") e.preventDefault();
+      });
+      btn.addEventListener("click", function () {
+        applyEditorFormat(btn.getAttribute("data-fmt"));
+      });
+    });
+
+    $("#editorLinkCancel").addEventListener("click", function () {
+      var prev = savedRange;
+      hideLinkBar();
+      $("#artEditor").focus();
+      restoreSelection(prev);
+    });
+
+    $("#editorLinkApply").addEventListener("click", function () {
+      var href = safeEditorHref($("#editorLinkUrl").value);
+      if (!href) {
+        toast("Enter a valid https://, http://, or mailto: link.", "error");
+        $("#editorLinkUrl").focus();
+        return;
+      }
+      var prev = savedRange;
+      hideLinkBar();
+      var editor = $("#artEditor");
+      editor.focus();
+      restoreSelection(prev);
+      var sel = window.getSelection();
+      if (sel && sel.isCollapsed) {
+        var a = document.createElement("a");
+        a.setAttribute("href", href);
+        if (/^https?:/i.test(href)) {
+          a.setAttribute("target", "_blank");
+          a.setAttribute("rel", "noopener noreferrer");
+        }
+        a.textContent = href.replace(/^https?:\/\//i, "");
+        if (sel.rangeCount) {
+          var r = sel.getRangeAt(0);
+          r.insertNode(a);
+          r.setStartAfter(a);
+          r.collapse(true);
+          sel.removeAllRanges();
+          sel.addRange(r);
+        }
+      } else {
+        document.execCommand("createLink", false, href);
+      }
+    });
+
+    $("#editorLinkUrl").addEventListener("keydown", function (e) {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        $("#editorLinkApply").click();
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        $("#editorLinkCancel").click();
+      }
+    });
+
+    // Paste as clean plain text so articles never pick up messy external styles/HTML
+    $("#artEditor").addEventListener("paste", function (e) {
+      e.preventDefault();
+      var text = (e.clipboardData || window.clipboardData).getData("text/plain");
+      if (text) document.execCommand("insertText", false, text);
+    });
+
+    $("#articleForm").addEventListener("submit", function (e) {
+      e.preventDefault();
+      var id = $("#artId").value;
+      var editor = $("#artEditor");
+      var plainText = (editor.textContent || "").trim();
+      if (!plainText) {
+        toast("Please write your article content before publishing.", "error");
+        editor.focus();
+        return;
+      }
+      var payload = {
+        title: $("#artTitle").value.trim(),
+        slug: $("#artSlug").value.trim(),
+        category: $("#artCategory").value,
+        date: $("#artDate").value,
+        excerpt: $("#artExcerpt").value.trim(),
+        content: serializeEditorContent(editor)
+      };
+      var btn = $("#artSaveBtn");
+      btn.disabled = true;
+      api(id ? "/api/admin/insights/" + encodeURIComponent(id) : "/api/admin/insights", {
+        method: id ? "PUT" : "POST",
+        json: payload
+      }).then(function () {
+        closeModal("articleModal");
+        toast(id ? "Article updated." : "Article published.", "success");
+        return loadOverview();
+      }).catch(function (err) {
+        toast(err.message, "error");
+      }).then(function () {
+        btn.disabled = false;
+      });
+    });
+
+    // Enquiry filters
+    $$("#enquiryFilters .pill").forEach(function (pill) {
+      pill.addEventListener("click", function () {
+        state.enqFilter = pill.getAttribute("data-enq-filter");
+        $$("#enquiryFilters .pill").forEach(function (p) { p.classList.toggle("is-active", p === pill); });
+        renderEnquiries();
+      });
+    });
+
+    // Site settings submit
+    $("#settingsForm").addEventListener("submit", function (e) {
+      e.preventDefault();
+      var btn = $("#saveSettingsBtn");
+      btn.disabled = true;
+      api("/api/admin/config", {
+        method: "PUT",
+        json: {
+          email: $("#cfgEmail").value.trim(),
+          whatsapp: $("#cfgWhatsapp").value.trim(),
+          social: {
+            instagram: $("#cfgInstagram").value.trim(),
+            linkedin: $("#cfgLinkedin").value.trim(),
+            x: $("#cfgX").value.trim(),
+            facebook: $("#cfgFacebook").value.trim(),
+            tiktok: $("#cfgTiktok").value.trim(),
+            youtube: $("#cfgYoutube").value.trim()
+          }
+        }
+      }).then(function () {
+        toast("Site settings saved and live.", "success");
+        return loadOverview();
+      }).catch(function (err) {
+        toast(err.message, "error");
+      }).then(function () {
+        btn.disabled = false;
+      });
+    });
+
+    // Change password / username submit
+    $("#securityForm").addEventListener("submit", function (e) {
+      e.preventDefault();
+      var btn = $("#saveSecurityBtn");
+      btn.disabled = true;
+      api("/api/admin/change-password", {
+        method: "POST",
+        json: {
+          currentPassword: $("#secCurrentPw").value,
+          newUsername: $("#secNewUsername").value.trim(),
+          newPassword: $("#secNewPw").value,
+          confirmPassword: $("#secConfirmPw").value
+        }
+      }).then(function (data) {
+        authToken = data.token;
+        $("#secCurrentPw").value = "";
+        $("#secNewUsername").value = "";
+        $("#secNewPw").value = "";
+        $("#secConfirmPw").value = "";
+        toast("Admin credentials updated.", "success");
+        return loadOverview();
+      }).catch(function (err) {
+        toast(err.message, "error");
+      }).then(function () {
+        btn.disabled = false;
+      });
+    });
   }
-  startAtSignIn();
-  window.addEventListener("pageshow", function (event) { if (event.persisted) startAtSignIn(); });
+
+  if (document.readyState !== "loading") init();
+  else document.addEventListener("DOMContentLoaded", init);
 })();

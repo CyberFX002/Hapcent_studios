@@ -88,14 +88,11 @@
 
     function update() {
       var y = window.pageYOffset || document.documentElement.scrollTop;
-      var maxScroll = Math.max(1, document.documentElement.scrollHeight - window.innerHeight);
-      var progress = Math.min(1, Math.max(0, y / maxScroll));
       var delta = y - previousY;
       var nextDirection = delta > 0 ? 1 : delta < 0 ? -1 : 0;
 
       if (hd) {
         hd.classList.toggle("is-scrolled", y > 16);
-        hd.style.setProperty("--scroll-progress", progress.toFixed(4));
 
         var dr = $("#drawer");
         var protectedFocus = hd.contains(document.activeElement);
@@ -193,8 +190,9 @@
     var items = $$(".reveal");
     if (!items.length) return;
 
+    var vh = window.innerHeight || document.documentElement.clientHeight || 800;
     items.forEach(function (el) {
-      if (el.closest(".hero, .page-hero")) {
+      if (el.closest(".hero, .page-hero") || el.getBoundingClientRect().top < vh + 40) {
         el.classList.add("is-in");
       }
     });
@@ -214,7 +212,7 @@
           io.unobserve(entry.target);
         }
       });
-    }, { threshold: 0.08, rootMargin: "0px 0px -28px 0px" });
+    }, { threshold: 0.04, rootMargin: "0px 0px -16px 0px" });
 
     remaining.forEach(function (el) { io.observe(el); });
   }
@@ -404,22 +402,37 @@
       return;
     }
 
+    function safeImgUrl(u) {
+      var s = String(u || "").trim();
+      if (!s) return "";
+      if (/^\/?assets\/[a-zA-Z0-9._/-]+$/.test(s) && s.indexOf("..") === -1) return s;
+      if (/^https?:\/\//i.test(s)) return s;
+      return "";
+    }
+
+    function safeLink(u) {
+      var s = String(u || "").trim();
+      return /^https?:\/\//i.test(s) ? s : "";
+    }
+
     function render() {
       grid.innerHTML = "";
       var list = data.filter(function (p) { return current === "all" || p.category === current; });
       list.forEach(function (p) {
-        var media = h("div", { "class": "proj-media" }, p.image ? [h("img", { src: p.image, alt: p.title, loading: "lazy", referrerpolicy: "no-referrer", width: "800", height: "600" })] : []);
+        var imgSrc = safeImgUrl(p.image);
+        var linkUrl = safeLink(p.url);
+        var media = h("div", { "class": "proj-media" }, imgSrc ? [h("img", { src: imgSrc, alt: p.title, loading: "lazy", referrerpolicy: "no-referrer", width: "800", height: "600" })] : []);
+        var projMeta = (WORK_CATS[p.category] || "") + (p.date ? " · " + fmtDate(p.date) : (p.year ? " · " + p.year : ""));
         var body = h("div", { "class": "proj-body" }, [
-          h("p", { "class": "kicker", text: (WORK_CATS[p.category] || "") + (p.year ? " · " + p.year : "") }),
+          h("p", { "class": "kicker", text: projMeta }),
           h("h3", { text: p.title }),
           p.summary ? h("p", { text: p.summary }) : null,
           (p.tags && p.tags.length) ? h("ul", { "class": "tags" }, p.tags.map(function (t) { return h("li", { text: t }); })) : null
         ]);
-        var isExt = p.url && /^https?:\/\//i.test(p.url);
-        var cardAttrs = p.url
-          ? (isExt ? { "class": "proj", href: p.url, target: "_blank", rel: "noopener noreferrer" } : { "class": "proj", href: p.url })
+        var cardAttrs = linkUrl
+          ? { "class": "proj", href: linkUrl, target: "_blank", rel: "noopener noreferrer" }
           : { "class": "proj" };
-        grid.appendChild(h(p.url ? "a" : "article", cardAttrs, [media, body]));
+        grid.appendChild(h(linkUrl ? "a" : "article", cardAttrs, [media, body]));
       });
       empty.hidden = list.length > 0;
       if (!list.length) {
@@ -476,7 +489,7 @@
             h("p", { "class": "kicker", text: p.category }),
             h("h3", { text: p.title }),
             h("p", { text: p.excerpt || "" }),
-            h("p", { "class": "meta", text: fmtDate(p.date) + (p.readTime ? " · " + p.readTime : "") })
+            h("p", { "class": "meta", text: fmtDate(p.date) })
           ])
         ]));
       });
@@ -512,28 +525,35 @@
     document.title = post.title + " | Hapcent Studios";
     $("#artTitle").textContent = post.title;
     $("#artCat").textContent = post.category;
-    $("#artMeta").textContent = fmtDate(post.date) + (post.readTime ? " · " + post.readTime : "");
+    $("#artMeta").textContent = fmtDate(post.date);
     body.innerHTML = post.content || "";
   }
 
   /* Form submission & validation helpers */
   function sendEnquiry(p) {
-    var ej = CFG.emailjs || {};
-    if (ej.serviceId && ej.templateId && ej.publicKey) {
-      return fetch("https://api.emailjs.com/api/v1.0/email/send", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ service_id: ej.serviceId, template_id: ej.templateId, user_id: ej.publicKey, template_params: p })
-      }).then(function (r) {
-        if (!r.ok) return r.text().then(function (t) { throw new Error(t || ("HTTP " + r.status)); });
+    var saveLocal = fetch("/api/enquiries", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(p)
+    }).then(function (r) {
+      return r.json().catch(function () { return {}; }).then(function (d) {
+        if (!r.ok) throw new Error(d.error || ("HTTP " + r.status));
         return "sent";
       });
+    });
+
+    var ej = CFG.emailjs || {};
+    if (ej.serviceId && ej.templateId && ej.publicKey) {
+      return saveLocal.then(function () {
+        return fetch("https://api.emailjs.com/api/v1.0/email/send", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ service_id: ej.serviceId, template_id: ej.templateId, user_id: ej.publicKey, template_params: p })
+        }).catch(function () { return null; }).then(function () { return "sent"; });
+      });
     }
-    if (CFG.email) {
-      window.location.href = "mailto:" + CFG.email + "?subject=" + encodeURIComponent(p.subject) + "&body=" + encodeURIComponent(p.summary);
-      return Promise.resolve("mailto");
-    }
-    return Promise.reject(new Error("not-configured"));
+
+    return saveLocal;
   }
 
   function failMessage(err) {

@@ -5,7 +5,7 @@
      title: "Project name",
      category: "web",
      tags: ["Website", "Brand"],
-     year: "2026",
+     date: "2026-12-01",
      summary: "One or two sentences on the brief and the result.",
      image: "assets/work/project-name.jpg",   // 4:3 works best
      url: ""                                  // optional link to the case study or live site

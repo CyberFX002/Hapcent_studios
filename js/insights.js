@@ -7,7 +7,6 @@
      title: "Why your website and your ads should match",
      category: "Marketing",
      date: "2026-12-01",
-     readTime: "4 min read",
      excerpt: "A short summary shown on the Insights page.",
      content: "<p>Article body…</p>"
    }
