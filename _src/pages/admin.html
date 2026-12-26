@@ -1,0 +1,65 @@
+---
+title: Content Admin
+description: Sign in to manage Hapcent Studios work projects and insights.
+robots: noindex, nofollow
+body: page-inner page-admin
+---
+<section class="page-hero compact">
+  <div class="hero-bg" aria-hidden="true"></div>
+  <div class="container">
+    <p class="eyebrow">Hapcent Studios</p>
+    <h1 class="display-md">Content admin</h1>
+    <p class="lead">Manage published work and insights.</p>
+  </div>
+</section>
+<section class="section s-white">
+  <div class="container admin-container" id="adminApp">
+    <section class="admin-panel admin-auth" id="adminLoginPanel" aria-labelledby="adminLoginTitle">
+      <h2 class="title" id="adminLoginTitle">Admin sign in</h2>
+      <p class="admin-intro">Enter your username and password to add, edit and publish site content.</p>
+      <form id="adminLoginForm" class="admin-login-form" autocomplete="on">
+        <div class="field"><label for="adminUsername">Username</label><input class="input" id="adminUsername" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required></div>
+        <div class="field"><label for="adminPassword">Password</label><div class="pw-wrap"><input class="input" id="adminPassword" name="password" type="password" autocomplete="current-password" maxlength="128" required><button class="pw-toggle" type="button" data-pw-toggle="adminPassword" aria-pressed="false">Show</button></div></div>
+        <button class="btn btn-primary" type="submit">Sign in</button>
+        <p class="admin-status" id="adminLoginStatus" role="status" aria-live="polite"></p>
+      </form>
+    </section>
+
+    <section class="admin-workspace" id="adminWorkspace" hidden aria-label="Content management">
+      <div class="admin-toolbar">
+        <nav class="admin-tabs" aria-label="Content type">
+          <button class="filter is-active" type="button" data-admin-type="projects" aria-pressed="true">Work</button>
+          <button class="filter" type="button" data-admin-type="insights" aria-pressed="false">Insights</button>
+        </nav>
+        <div class="admin-session"><span class="admin-user">Signed in</span><button class="btn btn-ghost-dark btn-sm" id="adminLogout" type="button">Sign out</button></div>
+      </div>
+      <div class="admin-content-grid">
+        <section class="admin-panel" aria-labelledby="adminEditorTitle">
+          <h2 class="admin-section-title" id="adminEditorTitle" tabindex="-1">Add work project</h2>
+          <div id="adminEditor"></div>
+          <p class="admin-status" id="adminEditorStatus" role="status" aria-live="polite"></p>
+        </section>
+        <section class="admin-panel" aria-labelledby="adminItemsTitle">
+          <h2 class="admin-section-title" id="adminItemsTitle">Work projects</h2>
+          <p class="admin-intro">Drafts stay private until published.</p>
+          <button class="btn btn-primary btn-sm" id="adminNew" type="button">Add new</button>
+          <div class="admin-items" id="adminItems" aria-live="polite"></div>
+        </section>
+      </div>
+      <details class="admin-panel admin-password-panel">
+        <summary>Change password</summary>
+        <form id="adminPasswordForm" class="admin-password-form">
+          <div class="field"><label for="currentAdminPassword">Current password</label><div class="pw-wrap"><input class="input" id="currentAdminPassword" name="current" type="password" autocomplete="current-password" maxlength="128" required><button class="pw-toggle" type="button" data-pw-toggle="currentAdminPassword" aria-pressed="false">Show</button></div></div>
+          <div class="field"><label for="newAdminPassword">New password</label><div class="pw-wrap"><input class="input" id="newAdminPassword" name="password" type="password" autocomplete="new-password" maxlength="128" required minlength="12"><button class="pw-toggle" type="button" data-pw-toggle="newAdminPassword" aria-pressed="false">Show</button></div></div>
+          <ul class="pw-rules" data-pw-rules="change" aria-label="Password requirements">
+          <li data-rule="length">At least 12 characters</li>
+          <li data-rule="mix">Mixes letters with numbers, symbols or spaces</li>
+          <li data-rule="name">Does not contain "hapcent"</li>
+        </ul>
+          <button class="btn btn-dark" type="submit">Update password</button>
+          <p class="admin-status" id="adminPasswordStatus" role="status" aria-live="polite"></p>
+        </form>
+      </details>
+    </section>
+  </div>
+</section>

@@ -1,6 +1,7 @@
 /* Hapcent Studios: main.js (vanilla, no dependencies) */
 (function () {
   "use strict";
+  function clearNode(node) { while (node.firstChild) node.removeChild(node.firstChild); }
   var CFG = window.HAPCENT_CONFIG || {};
   var $ = function (s, c) { return (c || document).querySelector(s); };
   var $$ = function (s, c) { return Array.prototype.slice.call((c || document).querySelectorAll(s)); };
@@ -246,70 +247,137 @@
 
   /* Work (portfolio) */
   var WORK_CATS = { marketing: "Digital Marketing", brand: "Brand & Design", motion: "Motion & Video", photo: "Photography", web: "Web & Technology" };
+  function publicContent(type, fallback) {
+    return fetch("/api/content?type=" + encodeURIComponent(type), { credentials: "same-origin" })
+      .then(function (response) {
+        if (!response.ok) throw new Error("Content request failed with HTTP " + response.status);
+        return response.json();
+      })
+      .then(function (result) {
+        if (!Array.isArray(result.items)) throw new Error("Content response was invalid.");
+        return { items: result.items, unavailable: false };
+      })
+      .catch(function (err) {
+        if (window.console) console.error("[Hapcent] Could not load " + type + ":", err);
+        return { items: fallback, unavailable: true };
+      });
+  }
+  function safeContentUrl(value) {
+    if (!value || /^\s*\/\//.test(value)) return "";
+    try {
+      var url = new URL(value, location.href);
+      return url.protocol === "https:" || url.protocol === "http:" ? value : "";
+    } catch (err) { return ""; }
+  }
+  function safeImageUrl(value) {
+    return /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+\/=]+$/.test(value || "") ? value : safeContentUrl(value);
+  }
   function initWork() {
     var grid = $("#workGrid"); if (!grid) return;
-    var data = window.HAPCENT_PROJECTS || [], filters = $("#workFilters"), empty = $("#workEmpty"), current = "all";
-    if (!data.length) { filters.hidden = true; empty.hidden = false; return; }
-    function render() {
-      grid.innerHTML = "";
-      var list = data.filter(function (p) { return current === "all" || p.category === current; });
-      list.forEach(function (p) {
-        var media = h("div", { "class": "proj-media" }, p.image ? [h("img", { src: p.image, alt: p.title, loading: "lazy", width: "800", height: "600" })] : []);
-        var body = h("div", { "class": "proj-body" }, [
-          h("p", { "class": "kicker", text: (WORK_CATS[p.category] || "") + (p.year ? " · " + p.year : "") }),
-          h("h3", { text: p.title }), p.summary ? h("p", { text: p.summary }) : null,
-          (p.tags && p.tags.length) ? h("ul", { "class": "tags" }, p.tags.map(function (t) { return h("li", { text: t }); })) : null
-        ]);
-        var card = h(p.url ? "a" : "article", p.url ? { "class": "proj", href: p.url } : { "class": "proj" }, [media, body]);
-        grid.appendChild(card);
+    var filters = $("#workFilters"), empty = $("#workEmpty"), current = "all", data = [];
+    clearNode(filters);
+    publicContent("projects", window.HAPCENT_PROJECTS || []).then(function (result) {
+      data = result.items;
+      if (!data.length) {
+        filters.hidden = true; empty.hidden = false;
+        if (result.unavailable && location.hostname !== "localhost" && location.hostname !== "127.0.0.1") {
+          $("#workEmptyTitle").textContent = "Work is temporarily unavailable.";
+          $("#workEmptyText").textContent = "Please check back soon.";
+        }
+        return;
+      }
+      filters.hidden = false;
+      function render() {
+        clearNode(grid);
+        var list = data.filter(function (p) { return current === "all" || p.category === current; });
+        list.forEach(function (p) {
+          var image = safeImageUrl(p.image);
+          var media = h("div", { "class": "proj-media" }, image ? [h("img", { src: image, alt: p.title, loading: "lazy", width: "800", height: "600" })] : []);
+          var body = h("div", { "class": "proj-body" }, [
+            h("p", { "class": "kicker", text: (WORK_CATS[p.category] || "") + (p.year ? " · " + p.year : "") }),
+            h("h3", { text: p.title }), p.summary ? h("p", { text: p.summary }) : null,
+            (p.tags && p.tags.length) ? h("ul", { "class": "tags" }, p.tags.map(function (t) { return h("li", { text: t }); })) : null
+          ]);
+          var url = safeContentUrl(p.url);
+          var attrs = { "class": "proj", href: url };
+          if (/^https?:\/\//i.test(url)) { attrs.target = "_blank"; attrs.rel = "noopener"; }
+          grid.appendChild(h(url ? "a" : "article", url ? attrs : { "class": "proj" }, [media, body]));
+        });
+        empty.hidden = list.length > 0;
+        if (!list.length) { $("#workEmptyTitle").textContent = "Nothing here yet."; $("#workEmptyText").textContent = "We haven't published a project in this category yet. Try another, or tell us what you need."; }
+      }
+      var cats = ["all"].concat(Object.keys(WORK_CATS).filter(function (k) { return data.some(function (p) { return p.category === k; }); }));
+      cats.forEach(function (k) {
+        var b = h("button", { type: "button", "class": "filter", "aria-pressed": k === "all" ? "true" : "false", text: k === "all" ? "All" : WORK_CATS[k] });
+        b.addEventListener("click", function () {
+          current = k; $$(".filter", filters).forEach(function (x) { x.setAttribute("aria-pressed", x === b ? "true" : "false"); }); render();
+        });
+        filters.appendChild(b);
       });
-      empty.hidden = list.length > 0;
-      if (!list.length) { $("#workEmptyTitle").textContent = "Nothing here yet."; $("#workEmptyText").textContent = "We haven't published a project in this category yet. Try another, or tell us what you need."; }
-    }
-    var cats = ["all"].concat(Object.keys(WORK_CATS).filter(function (k) { return data.some(function (p) { return p.category === k; }); }));
-    cats.forEach(function (k) {
-      var b = h("button", { type: "button", "class": "filter", "aria-pressed": k === "all" ? "true" : "false", text: k === "all" ? "All" : WORK_CATS[k] });
-      b.addEventListener("click", function () {
-        current = k; $$(".filter", filters).forEach(function (x) { x.setAttribute("aria-pressed", x === b ? "true" : "false"); }); render();
-      });
-      filters.appendChild(b);
+      render();
     });
-    render();
   }
 
   /* Insights */
   function fmtDate(d) { try { return new Date(d).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" }); } catch (e) { return d; } }
   function initInsights() {
     var grid = $("#postGrid"); if (!grid) return;
-    var data = (window.HAPCENT_INSIGHTS || []).slice().sort(function (a, b) { return new Date(b.date) - new Date(a.date); });
-    var filters = $("#insightFilters"), empty = $("#postEmpty"), current = "all";
-    if (!data.length) { filters.hidden = true; empty.hidden = false; return; }
-    function render() {
-      grid.innerHTML = "";
-      data.filter(function (p) { return current === "all" || p.category === current; }).forEach(function (p) {
-        grid.appendChild(h("a", { "class": "post", href: "article.html?slug=" + encodeURIComponent(p.slug) }, [h("div", { "class": "post-body" }, [
-          h("p", { "class": "kicker", text: p.category }), h("h3", { text: p.title }), h("p", { text: p.excerpt || "" }),
-          h("p", { "class": "meta", text: fmtDate(p.date) + (p.readTime ? " · " + p.readTime : "") })
-        ])]));
+    var filters = $("#insightFilters"), empty = $("#postEmpty"), current = "all", data = [];
+    clearNode(filters);
+    publicContent("insights", window.HAPCENT_INSIGHTS || []).then(function (result) {
+      data = result.items.map(function (item) {
+        return Object.assign({}, item, { readTime: item.read_time || item.readTime || "" });
       });
-    }
-    var cats = ["all"].concat(data.map(function (p) { return p.category; }).filter(function (c, i, a) { return a.indexOf(c) === i; }));
-    cats.forEach(function (k) {
-      var b = h("button", { type: "button", "class": "filter", "aria-pressed": k === "all" ? "true" : "false", text: k === "all" ? "All" : k });
-      b.addEventListener("click", function () { current = k; $$(".filter", filters).forEach(function (x) { x.setAttribute("aria-pressed", x === b ? "true" : "false"); }); render(); });
-      filters.appendChild(b);
+      data.sort(function (a, b) { return new Date(b.date) - new Date(a.date); });
+      if (!data.length) {
+        filters.hidden = true; empty.hidden = false;
+        if (result.unavailable && location.hostname !== "localhost" && location.hostname !== "127.0.0.1") {
+          empty.querySelector("h3").textContent = "Insights are temporarily unavailable.";
+          empty.querySelector("p").textContent = "Please check back soon.";
+        }
+        return;
+      }
+      filters.hidden = false;
+      function render() {
+        clearNode(grid);
+        data.filter(function (p) { return current === "all" || p.category === current; }).forEach(function (p) {
+          var cover = safeImageUrl(p.image);
+          grid.appendChild(h("a", { "class": "post", href: "article.html?slug=" + encodeURIComponent(p.slug) }, [cover ? h("div", { "class": "proj-media post-media" }, [h("img", { src: cover, alt: "", loading: "lazy", width: "800", height: "600" })]) : null, h("div", { "class": "post-body" }, [
+            h("p", { "class": "kicker", text: p.category }), h("h3", { text: p.title }), h("p", { text: p.excerpt || "" }),
+            h("p", { "class": "meta", text: fmtDate(p.date) + (p.readTime ? " · " + p.readTime : "") })
+          ])]));
+        });
+        empty.hidden = grid.childElementCount > 0;
+      }
+      var cats = ["all"].concat(data.map(function (p) { return p.category; }).filter(function (c, i, a) { return a.indexOf(c) === i; }));
+      cats.forEach(function (k) {
+        var b = h("button", { type: "button", "class": "filter", "aria-pressed": k === "all" ? "true" : "false", text: k === "all" ? "All" : k });
+        b.addEventListener("click", function () { current = k; $$(".filter", filters).forEach(function (x) { x.setAttribute("aria-pressed", x === b ? "true" : "false"); }); render(); });
+        filters.appendChild(b);
+      });
+      render();
     });
-    render();
   }
   function initArticle() {
     var body = $("#artBody"); if (!body) return;
     var slug = new URLSearchParams(location.search).get("slug");
-    var post = (window.HAPCENT_INSIGHTS || []).filter(function (p) { return p.slug === slug; })[0];
-    if (!post) { $("#artTitle").textContent = "Article not found"; $("#artCat").textContent = "Insights"; body.hidden = true; $("#artMissing").hidden = false; return; }
-    document.title = post.title + " | Hapcent Studios";
-    $("#artTitle").textContent = post.title; $("#artCat").textContent = post.category;
-    $("#artMeta").textContent = fmtDate(post.date) + (post.readTime ? " · " + post.readTime : "");
-    body.innerHTML = post.content || "";
+    publicContent("insights", window.HAPCENT_INSIGHTS || []).then(function (result) {
+      var post = result.items.filter(function (item) { return item.slug === slug; })[0];
+      if (!post) {
+        $("#artTitle").textContent = result.unavailable ? "Article temporarily unavailable" : "Article not found";
+        $("#artCat").textContent = "Insights"; body.hidden = true; $("#artMissing").hidden = false; return;
+      }
+      var readTime = post.read_time || post.readTime || "";
+      document.title = post.title + " | Hapcent Studios";
+      $("#artTitle").textContent = post.title; $("#artCat").textContent = post.category;
+      $("#artMeta").textContent = fmtDate(post.date) + (readTime ? " · " + readTime : "");
+      var art = $("#artImage"), pic = safeImageUrl(post.image);
+      if (art && pic) { art.src = pic; art.alt = post.title; art.hidden = false; }
+      clearNode(body);
+      String(post.content || "").split(/\n\s*\n/).forEach(function (paragraph) {
+        if (paragraph.trim()) body.appendChild(h("p", { text: paragraph.trim() }));
+      });
+    });
   }
 
   /* Sending enquiries */

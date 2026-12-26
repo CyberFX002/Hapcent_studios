@@ -1,0 +1,36 @@
+# Apache / cPanel hosting: sends /api/... to the PHP backend and keeps source files private.
+Options -Indexes
+RewriteEngine On
+
+# When the SSL certificate is active (cPanel > SSL/TLS Status), remove the # from these 3 lines
+# so every visitor and every admin sign-in uses https:
+# RewriteCond %{HTTPS} !=on
+# RewriteCond %{HTTP:X-Forwarded-Proto} !=https
+# RewriteRule ^ https://%{HTTP_HOST}%{REQUEST_URI} [L,R=301]
+
+RewriteRule ^api/(content|admin/content|admin/upload|auth/(login|logout|session|password))/?$ api/index.php [L,QSA]
+
+# Block internal files from being downloaded
+RewriteRule ^(_src|data|hapcent-data)(/|$) - [R=404,L]
+RewriteRule ^(build\.py|_headers|README\.md|BRIEF\.md|HANDOVER\.md)$ - [R=404,L]
+
+# Pretty URLs: /admin -> admin.html
+RewriteCond %{REQUEST_FILENAME} !-f
+RewriteCond %{REQUEST_FILENAME} !-d
+RewriteCond %{REQUEST_FILENAME}.html -f
+RewriteRule ^(.+)$ $1.html [L]
+
+
+# Security headers
+<IfModule mod_headers.c>
+  Header always set X-Content-Type-Options "nosniff"
+  Header always set X-Frame-Options "SAMEORIGIN"
+  Header always set Referrer-Policy "strict-origin-when-cross-origin"
+  Header always set Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=()"
+  <FilesMatch "^admin\.html$">
+    Header always set X-Frame-Options "DENY"
+    Header always set X-Robots-Tag "noindex, nofollow"
+    Header always set Cache-Control "no-store"
+    Header always set Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: https:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
+  </FilesMatch>
+</IfModule>

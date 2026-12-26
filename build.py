@@ -283,6 +283,7 @@ for f in sorted((SRC / "pages").glob("*.html")):
                     f'<meta property="og:image" content="{SITE_URL}/assets/og-image.png">')
     page = layout
     for k, v in {"{{title}}": esc(title), "{{description}}": desc.replace('"', "&quot;"), "{{canonical}}": canonical,
+                 "{{robots}}": f'<meta name="robots" content="{meta["robots"]}">' if meta.get("robots") else "",
                  "{{og_extra}}": og_extra, "{{jsonld}}": json.dumps(ld), "{{body_class}}": meta.get("body", ""),
                  "{{header}}": h, "{{footer}}": footer, "{{content}}": body}.items():
         page = page.replace(k, v)
