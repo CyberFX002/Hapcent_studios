@@ -11,9 +11,14 @@ const app = express();
 const PORT = Number(process.env.PORT) || 3000;
 const HOST = "0.0.0.0";
 
-const DATA_DIR = path.resolve(__dirname, "data");
+const IS_VERCEL = Boolean(process.env.VERCEL);
+const DATA_DIR = IS_VERCEL
+  ? path.join("/tmp", "hapcent-data")
+  : path.resolve(__dirname, "data");
 const STORE_PATH = path.resolve(DATA_DIR, "store.json");
-const UPLOADS_DIR = path.resolve(__dirname, "assets", "uploads");
+const UPLOADS_DIR = IS_VERCEL
+  ? path.join("/tmp", "hapcent-uploads")
+  : path.resolve(__dirname, "assets", "uploads");
 
 const DEFAULT_USERNAME = (process.env.ADMIN_USERNAME || "Hapcentstudios").trim() || "Hapcentstudios";
 const SESSION_TTL_MS = 12 * 60 * 60 * 1000;
@@ -44,7 +49,7 @@ const BLOCKED_FILES = new Set([
   "/.env.example",
 ]);
 
-// Ensure persistent directories exist
+// Ensure writable directories exist (use /tmp when running on Vercel serverless)
 fs.mkdirSync(DATA_DIR, { recursive: true });
 fs.mkdirSync(UPLOADS_DIR, { recursive: true });
 
@@ -993,6 +998,10 @@ app.use((_req, res) => {
   res.status(404).sendFile(path.join(__dirname, "index.html"));
 });
 
-app.listen(PORT, HOST, () => {
-  console.log(`Hapcent Studios running at http://${HOST}:${PORT}`);
-});
+if (!IS_VERCEL) {
+  app.listen(PORT, HOST, () => {
+    console.log(`Hapcent Studios running at http://${HOST}:${PORT}`);
+  });
+}
+
+export default app;
